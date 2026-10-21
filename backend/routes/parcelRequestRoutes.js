@@ -3,7 +3,9 @@ const router = express.Router();
 const {
     createParcelRequest,
     getParcelRequests,
+    getMobileUserDefaults,
     getParcelRequestById,
+    updateParcelRequest,
     updateParcelRequestStatus,
 } = require('../controllers/parcelRequestController');
 const { protect } = require('../middleware/authMiddleware');
@@ -22,10 +24,22 @@ router.get('/',
     getParcelRequests
 );
 
+// Latest mobile_user defaults for new shipment form
+router.get('/mobile-user/defaults',
+    protect,
+    getMobileUserDefaults
+);
+
 // View parcel request by ID
 router.get('/:id',
     protect,
     getParcelRequestById
+);
+
+// Update parcel request details
+router.put('/:id',
+    protect,
+    updateParcelRequest
 );
 
 // Update parcel request status - sirf admin aur superadmin
