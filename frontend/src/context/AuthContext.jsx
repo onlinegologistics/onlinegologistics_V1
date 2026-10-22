@@ -49,13 +49,32 @@ export const AuthProvider = ({ children }) => {
         }
     };
 
+    const loginWithOtp = async (identifier, otp, mobile) => {
+        try {
+            const config = {
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+            };
+            const { data } = await axios.post('/api/auth/verify-login-otp', { identifier, otp, mobile }, config);
+            localStorage.setItem('userInfo', JSON.stringify(data));
+            setUser(data);
+            return { success: true };
+        } catch (error) {
+            return {
+                success: false,
+                message: error.response?.data?.message || 'OTP verification failed'
+            };
+        }
+    };
+
     const logout = () => {
         localStorage.removeItem('userInfo');
         setUser(null);
     };
 
     return (
-        <AuthContext.Provider value={{ user, login, logout, loading }}>
+        <AuthContext.Provider value={{ user, login, loginWithOtp, logout, loading }}>
             {children}
         </AuthContext.Provider>
     );

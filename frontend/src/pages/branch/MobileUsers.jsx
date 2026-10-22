@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import axios from "axios";
 import { useAuth } from "../../context/AuthContext";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import toast, { Toaster } from "react-hot-toast";
 import {
   Users,
@@ -35,9 +35,12 @@ const MobileUsers = ({ shipmentOnly = false }) => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const isBranch = user?.role === "branch";
   const isShipmentOnly = shipmentOnly || isBranch || location.pathname.includes("mobile-shipments");
+
+  const storagePrefix = isShipmentOnly ? "mobile_shipments_" : "mobile_users_";
 
   const config = useMemo(
     () => ({
@@ -53,7 +56,18 @@ const MobileUsers = ({ shipmentOnly = false }) => {
   const [loading, setLoading] = useState(true);
 
   // Active tab: 'users' | 'shipments' | 'enquiries' | 'complaints'
-  const [activeTab, setActiveTab] = useState(isShipmentOnly ? "shipments" : "users");
+  const [activeTab, setActiveTab] = useState(() => {
+    if (isShipmentOnly) return "shipments";
+    const tabParam = searchParams.get("tab");
+    if (tabParam && ["users", "shipments", "enquiries", "complaints"].includes(tabParam)) {
+      return tabParam;
+    }
+    const saved = sessionStorage.getItem("mobile_users_tab");
+    if (saved && ["users", "shipments", "enquiries", "complaints"].includes(saved)) {
+      return saved;
+    }
+    return "users";
+  });
 
   useEffect(() => {
     if (isShipmentOnly) {
@@ -62,15 +76,152 @@ const MobileUsers = ({ shipmentOnly = false }) => {
   }, [isShipmentOnly]);
 
   // Filter states
-  const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [transportFilter, setTransportFilter] = useState("");
-  const [dateFilter, setDateFilter] = useState("");
-  const [priorityFilter, setPriorityFilter] = useState("");
+  const [searchTerm, setSearchTerm] = useState(() => {
+    const searchParam = searchParams.get("search");
+    if (searchParam !== null) return searchParam;
+    return sessionStorage.getItem(`${storagePrefix}search`) || "";
+  });
+
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const statusParam = searchParams.get("status");
+    if (statusParam !== null) return statusParam;
+    return sessionStorage.getItem(`${storagePrefix}status`) || "";
+  });
+
+  const [transportFilter, setTransportFilter] = useState(() => {
+    const transportParam = searchParams.get("transport");
+    if (transportParam !== null) return transportParam;
+    return sessionStorage.getItem(`${storagePrefix}transport`) || "";
+  });
+
+  const [dateFilter, setDateFilter] = useState(() => {
+    const dateParam = searchParams.get("date");
+    if (dateParam !== null) return dateParam;
+    return sessionStorage.getItem(`${storagePrefix}date`) || "";
+  });
+
+  const [priorityFilter, setPriorityFilter] = useState(() => {
+    const priorityParam = searchParams.get("priority");
+    if (priorityParam !== null) return priorityParam;
+    return sessionStorage.getItem(`${storagePrefix}priority`) || "";
+  });
 
   // Pagination state
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState(() => {
+    const pageParam = searchParams.get("page");
+    if (pageParam && !isNaN(Number(pageParam))) return Math.max(1, Number(pageParam));
+    const saved = sessionStorage.getItem(`${storagePrefix}page`);
+    if (saved && !isNaN(Number(saved))) return Math.max(1, Number(saved));
+    return 1;
+  });
   const recordsPerPage = activeTab === "shipments" ? 5 : 10;
+
+  // Synchronize URL search params and sessionStorage whenever state changes
+  useEffect(() => {
+    const params = new URLSearchParams();
+
+    if (!isShipmentOnly && activeTab && activeTab !== "users") {
+      params.set("tab", activeTab);
+    }
+    if (searchTerm) {
+      params.set("search", searchTerm);
+    }
+    if (statusFilter) {
+      params.set("status", statusFilter);
+    }
+    if (transportFilter) {
+      params.set("transport", transportFilter);
+    }
+    if (dateFilter) {
+      params.set("date", dateFilter);
+    }
+    if (priorityFilter) {
+      params.set("priority", priorityFilter);
+    }
+    if (currentPage > 1) {
+      params.set("page", String(currentPage));
+    }
+
+    const newQuery = params.toString();
+    const currentQuery = location.search.startsWith("?") ? location.search.slice(1) : location.search;
+
+    if (newQuery !== currentQuery) {
+      setSearchParams(params, { replace: true });
+    }
+
+    // Save to sessionStorage
+    if (!isShipmentOnly) {
+      sessionStorage.setItem("mobile_users_tab", activeTab);
+    }
+    sessionStorage.setItem(`${storagePrefix}search`, searchTerm || "");
+    sessionStorage.setItem(`${storagePrefix}status`, statusFilter || "");
+    sessionStorage.setItem(`${storagePrefix}transport`, transportFilter || "");
+    sessionStorage.setItem(`${storagePrefix}date`, dateFilter || "");
+    sessionStorage.setItem(`${storagePrefix}priority`, priorityFilter || "");
+    sessionStorage.setItem(`${storagePrefix}page`, String(currentPage || 1));
+    sessionStorage.setItem(
+      "mobile_users_last_url",
+      location.pathname + (newQuery ? `?${newQuery}` : "")
+    );
+  }, [
+    activeTab,
+    searchTerm,
+    statusFilter,
+    transportFilter,
+    dateFilter,
+    priorityFilter,
+    currentPage,
+    isShipmentOnly,
+    location.pathname,
+    location.search,
+    storagePrefix,
+    setSearchParams,
+  ]);
+
+  // Handle external URL changes (e.g. browser back/forward buttons)
+  useEffect(() => {
+    if (!isShipmentOnly) {
+      const tabParam = searchParams.get("tab");
+      if (tabParam && ["users", "shipments", "enquiries", "complaints"].includes(tabParam)) {
+        setActiveTab((prev) => (prev !== tabParam ? tabParam : prev));
+      } else if (!tabParam && activeTab !== "users") {
+        setActiveTab("users");
+      }
+    }
+
+    const searchParam = searchParams.get("search");
+    const nextSearch = searchParam !== null ? searchParam : "";
+    setSearchTerm((prev) => (prev !== nextSearch ? nextSearch : prev));
+
+    const statusParam = searchParams.get("status");
+    const nextStatus = statusParam !== null ? statusParam : "";
+    setStatusFilter((prev) => (prev !== nextStatus ? nextStatus : prev));
+
+    const transportParam = searchParams.get("transport");
+    const nextTransport = transportParam !== null ? transportParam : "";
+    setTransportFilter((prev) => (prev !== nextTransport ? nextTransport : prev));
+
+    const dateParam = searchParams.get("date");
+    const nextDate = dateParam !== null ? dateParam : "";
+    setDateFilter((prev) => (prev !== nextDate ? nextDate : prev));
+
+    const priorityParam = searchParams.get("priority");
+    const nextPriority = priorityParam !== null ? priorityParam : "";
+    setPriorityFilter((prev) => (prev !== nextPriority ? nextPriority : prev));
+
+    const pageParam = searchParams.get("page");
+    const nextPage = pageParam && !isNaN(Number(pageParam)) ? Math.max(1, Number(pageParam)) : 1;
+    setCurrentPage((prev) => (prev !== nextPage ? nextPage : prev));
+  }, [searchParams, isShipmentOnly]);
+
+  const handleTabChange = (newTab) => {
+    if (newTab === activeTab) return;
+    setActiveTab(newTab);
+    setStatusFilter("");
+    setTransportFilter("");
+    setDateFilter("");
+    setPriorityFilter("");
+  };
 
     // Modal state for Enquiry & Complaint Response
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -215,7 +366,12 @@ const MobileUsers = ({ shipmentOnly = false }) => {
   }, [user?.token, config]);
 
   // Reset pagination when active tab or filters change
+  const isInitialMount = useRef(true);
   useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
     setCurrentPage(1);
   }, [
     activeTab,
@@ -482,7 +638,9 @@ const MobileUsers = ({ shipmentOnly = false }) => {
 
   // Open Detailed Shipment Page
   const openManageShipment = (shipment) => {
-    navigate(`/branch/shipments/${shipment.trackingId || shipment._id}/manage`);
+    navigate(`/branch/shipments/${shipment.trackingId || shipment._id}/manage`, {
+      state: { from: location.pathname + location.search },
+    });
   };
 
   // Clear filters
@@ -967,7 +1125,7 @@ const MobileUsers = ({ shipmentOnly = false }) => {
       {!isShipmentOnly && (
         <div className="bg-white/80 backdrop-blur-sm rounded-2xl p-1.5 shadow-sm border border-slate-100 flex flex-wrap gap-1 print:hidden">
           <button
-            onClick={() => setActiveTab("users")}
+            onClick={() => handleTabChange("users")}
             className={`flex-1 min-w-[120px] py-3 rounded-xl font-bold text-sm transition duration-200 flex items-center justify-center gap-2 ${activeTab === "users" ? "bg-purple-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50/85 hover:text-slate-800"}`}
           >
             <Users size={16} />
@@ -979,7 +1137,7 @@ const MobileUsers = ({ shipmentOnly = false }) => {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab("shipments")}
+            onClick={() => handleTabChange("shipments")}
             className={`flex-1 min-w-[120px] py-3 rounded-xl font-bold text-sm transition duration-200 flex items-center justify-center gap-2 ${activeTab === "shipments" ? "bg-purple-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50/85 hover:text-slate-800"}`}
           >
             <Smartphone size={16} />
@@ -991,7 +1149,7 @@ const MobileUsers = ({ shipmentOnly = false }) => {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab("enquiries")}
+            onClick={() => handleTabChange("enquiries")}
             className={`flex-1 min-w-[120px] py-3 rounded-xl font-bold text-sm transition duration-200 flex items-center justify-center gap-2 ${activeTab === "enquiries" ? "bg-purple-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50/85 hover:text-slate-800"}`}
           >
             <MessageSquare size={16} />
@@ -1003,7 +1161,7 @@ const MobileUsers = ({ shipmentOnly = false }) => {
             </span>
           </button>
           <button
-            onClick={() => setActiveTab("complaints")}
+            onClick={() => handleTabChange("complaints")}
             className={`flex-1 min-w-[120px] py-3 rounded-xl font-bold text-sm transition duration-200 flex items-center justify-center gap-2 ${activeTab === "complaints" ? "bg-purple-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-50/85 hover:text-slate-800"}`}
           >
             <AlertCircle size={16} />

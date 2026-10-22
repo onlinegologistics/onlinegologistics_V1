@@ -36,9 +36,42 @@ const findParcelRequestByTrackingId = async (trackingId) => {
             .populate('updatedBy', 'name');
     }
 
-    return ParcelRequest.findOne({ $or: orConditions })
+    let found = await ParcelRequest.findOne({ $or: orConditions })
         .populate('customer', 'name username email mobile company')
         .populate('updatedBy', 'name');
+
+    if (!found) {
+        // Fallback: Check MobileUser collection for trackingId or shipments.trackingId
+        const mobileUserDoc = await MobileUser.findOne({
+            $or: [
+                { trackingId: normalized },
+                { 'shipments.trackingId': normalized },
+                { 'shipments.lrNumber': normalized },
+            ]
+        });
+        if (mobileUserDoc) {
+            let prId = null;
+            if (Array.isArray(mobileUserDoc.shipments)) {
+                const matchedSub = mobileUserDoc.shipments.find(s => s.trackingId === normalized || s.lrNumber === normalized);
+                if (matchedSub && matchedSub.parcelRequestId) prId = matchedSub.parcelRequestId;
+            }
+            if (!prId && mobileUserDoc.parcelRequestId) {
+                prId = mobileUserDoc.parcelRequestId;
+            }
+            if (prId && mongoose.isValidObjectId(prId)) {
+                found = await ParcelRequest.findById(prId)
+                    .populate('customer', 'name username email mobile company')
+                    .populate('updatedBy', 'name');
+                if (found && (!found.trackingId || found.trackingId !== normalized)) {
+                    found.trackingId = normalized;
+                    found.lrNumber = normalized;
+                    await found.save();
+                }
+            }
+        }
+    }
+
+    return found;
 };
 
 // @desc    Create new parcel request
@@ -104,37 +137,86 @@ const createParcelRequest = async (req, res) => {
             createdAt: created.createdAt || new Date(),
         };
 
-        // Push new shipment to MobileUser shipments array and update top-level latest defaults
-        await MobileUser.findByIdAndUpdate(req.user._id, {
-            $push: { shipments: shipmentItem },
-            $set: {
-                pickupAddress: req.body.pickupAddress,
-                deliveryAddress: req.body.deliveryAddress,
-                packageDescription: req.body.packageDescription || req.body.parcelType,
-                parcelType: req.body.parcelType || req.body.packageDescription,
-                weight: req.body.weight,
-                quantity: req.body.quantity,
-                remarks: req.body.remarks,
-                pickupCity: req.body.pickupCity,
-                deliveryCity: req.body.deliveryCity,
-                deliveryLocation: req.body.deliveryLocation || null,
-                customerName: req.body.customerName || req.user.name,
-                mobileNumber: req.body.mobileNumber || req.user.mobile,
-                transportType: req.body.transportType || '',
-                expectedDeliveryDate: req.body.expectedDeliveryDate || null,
-                parcelRequestId: created._id,
-                customer: req.user._id,
-                currentBranch: initialBranch,
-                currentLocation: initialLocation,
-                currentStatus: initialStatus,
-                currentShipmentStatus: initialStatus,
-                status: initialStatus,
-                trackingHistory: initialHistory,
-                isActive: true,
-                trackingId,
-                assignedStaff: req.body.assignedStaff || '',
+        // If user is a mobile user, ensure previous shipment is preserved in shipments array before pushing new one
+        const existingMobileUser = await MobileUser.findById(req.user._id);
+        if (existingMobileUser) {
+            if (!Array.isArray(existingMobileUser.shipments)) {
+                existingMobileUser.shipments = [];
             }
-        });
+
+            // Preserve existing top-level shipment if not yet saved in shipments array
+            if (existingMobileUser.deliveryAddress && existingMobileUser.deliveryAddress.trim() !== '' && existingMobileUser.deliveryAddress !== 'N/A') {
+                const prevPrId = existingMobileUser.parcelRequestId ? existingMobileUser.parcelRequestId.toString() : null;
+                const prevTrack = existingMobileUser.trackingId || prevPrId;
+                const alreadyPreserved = existingMobileUser.shipments.some(s =>
+                    (prevTrack && s.trackingId && s.trackingId === prevTrack) ||
+                    (prevPrId && s.parcelRequestId && s.parcelRequestId.toString() === prevPrId) ||
+                    (prevPrId && s._id && s._id.toString() === prevPrId)
+                );
+                if (!alreadyPreserved) {
+                    existingMobileUser.shipments.push({
+                        _id: existingMobileUser.parcelRequestId || new mongoose.Types.ObjectId(),
+                        trackingId: existingMobileUser.trackingId || (existingMobileUser.parcelRequestId ? `TRK${String(existingMobileUser.parcelRequestId).slice(-8).toUpperCase()}` : createTrackingId()),
+                        lrNumber: existingMobileUser.lrNumber || existingMobileUser.trackingId,
+                        parcelRequestId: existingMobileUser.parcelRequestId,
+                        pickupAddress: existingMobileUser.pickupAddress,
+                        deliveryAddress: existingMobileUser.deliveryAddress,
+                        packageDescription: existingMobileUser.packageDescription || existingMobileUser.parcelType || 'Package',
+                        parcelType: existingMobileUser.parcelType || existingMobileUser.packageDescription || 'Package',
+                        weight: existingMobileUser.weight || 0,
+                        quantity: existingMobileUser.quantity || 1,
+                        remarks: existingMobileUser.remarks || '',
+                        pickupCity: existingMobileUser.pickupCity || 'Pune',
+                        deliveryCity: existingMobileUser.deliveryCity || 'N/A',
+                        deliveryLocation: existingMobileUser.deliveryLocation || null,
+                        customerName: existingMobileUser.customerName || existingMobileUser.name,
+                        mobileNumber: existingMobileUser.mobileNumber || existingMobileUser.mobile,
+                        transportType: existingMobileUser.transportType || 'STANDARD',
+                        expectedDeliveryDate: existingMobileUser.expectedDeliveryDate || null,
+                        currentBranch: existingMobileUser.currentBranch || 'Central Hub',
+                        currentLocation: existingMobileUser.currentLocation || existingMobileUser.pickupAddress || '',
+                        currentStatus: existingMobileUser.currentStatus || existingMobileUser.status || 'Pickup Pending',
+                        currentShipmentStatus: existingMobileUser.currentShipmentStatus || existingMobileUser.currentStatus || 'Pickup Pending',
+                        status: existingMobileUser.status || existingMobileUser.currentStatus || 'Pickup Pending',
+                        trackingHistory: existingMobileUser.trackingHistory || [],
+                        createdAt: existingMobileUser.createdAt || new Date(),
+                    });
+                }
+            }
+
+            // Append the new shipment to shipments array
+            existingMobileUser.shipments.push(shipmentItem);
+
+            // Update top-level latest defaults for new shipment
+            existingMobileUser.pickupAddress = req.body.pickupAddress;
+            existingMobileUser.deliveryAddress = req.body.deliveryAddress;
+            existingMobileUser.packageDescription = req.body.packageDescription || req.body.parcelType;
+            existingMobileUser.parcelType = req.body.parcelType || req.body.packageDescription;
+            existingMobileUser.weight = req.body.weight;
+            existingMobileUser.quantity = req.body.quantity;
+            existingMobileUser.remarks = req.body.remarks;
+            existingMobileUser.pickupCity = req.body.pickupCity;
+            existingMobileUser.deliveryCity = req.body.deliveryCity;
+            existingMobileUser.deliveryLocation = req.body.deliveryLocation || null;
+            existingMobileUser.customerName = req.body.customerName || req.user.name;
+            existingMobileUser.mobileNumber = req.body.mobileNumber || req.user.mobile;
+            existingMobileUser.transportType = req.body.transportType || '';
+            existingMobileUser.expectedDeliveryDate = req.body.expectedDeliveryDate || null;
+            existingMobileUser.parcelRequestId = created._id;
+            existingMobileUser.customer = req.user._id;
+            existingMobileUser.currentBranch = initialBranch;
+            existingMobileUser.currentLocation = initialLocation;
+            existingMobileUser.currentStatus = initialStatus;
+            existingMobileUser.currentShipmentStatus = initialStatus;
+            existingMobileUser.status = initialStatus;
+            existingMobileUser.trackingHistory = initialHistory;
+            existingMobileUser.isActive = true;
+            existingMobileUser.trackingId = trackingId;
+            existingMobileUser.assignedStaff = req.body.assignedStaff || '';
+
+            existingMobileUser.markModified('shipments');
+            await existingMobileUser.save();
+        }
 
         res.status(201).json(created);
     } catch (error) {

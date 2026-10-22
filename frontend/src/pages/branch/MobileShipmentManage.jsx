@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../../context/AuthContext';
 import toast, { Toaster } from 'react-hot-toast';
@@ -20,10 +20,23 @@ import {
 const MobileShipmentManage = () => {
     const { id } = useParams();
     const navigate = useNavigate();
+    const location = useLocation();
     const { user } = useAuth();
     const config = useMemo(() => ({
         headers: { Authorization: `Bearer ${user?.token}` }
     }), [user?.token]);
+
+    const handleBack = () => {
+        if (location.state?.from) {
+            navigate(location.state.from);
+        } else if (window.history.length > 1) {
+            navigate(-1);
+        } else {
+            const fallback = sessionStorage.getItem('mobile_users_last_url') || (user?.role === 'branch' ? '/branch/mobile-shipments' : '/branch/mobile-users');
+            navigate(fallback);
+        }
+    };
+    const backLabel = user?.role === 'branch' ? 'Back to Mobile Shipments' : 'Back to Mobile Users';
 
     const [shipment, setShipment] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -67,9 +80,13 @@ const MobileShipmentManage = () => {
             <div className="text-center py-40 text-slate-400 space-y-4">
                 <AlertTriangle size={48} className="mx-auto text-slate-300" />
                 <h4 className="font-bold text-slate-700 text-lg">Shipment not found</h4>
-                <Link to="/branch/mobile-users" className="text-purple-600 font-bold hover:underline">
-                    Back to Mobile Users
-                </Link>
+                <button
+                    onClick={handleBack}
+                    type="button"
+                    className="text-purple-600 font-bold hover:underline cursor-pointer"
+                >
+                    {backLabel}
+                </button>
             </div>
         );
     }
@@ -274,13 +291,14 @@ const MobileShipmentManage = () => {
 
             {/* Back & Print Row */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <Link
-                    to="/branch/mobile-users"
-                    className="flex items-center gap-2 text-purple-600 hover:text-purple-700 font-bold transition duration-150 print:hidden text-sm"
+                <button
+                    onClick={handleBack}
+                    type="button"
+                    className="flex items-center gap-2 text-purple-600 hover:text-purple-700 font-bold transition duration-150 print:hidden text-sm cursor-pointer"
                 >
                     <ArrowLeft size={16} />
-                    <span>Back to Mobile Users</span>
-                </Link>
+                    <span>{backLabel}</span>
+                </button>
                 <button
                     onClick={() => window.print()}
                     className="bg-white hover:bg-slate-50 text-slate-700 font-semibold px-4 py-2 rounded-xl border shadow-sm transition duration-200 flex items-center gap-2 text-xs self-end print:hidden"

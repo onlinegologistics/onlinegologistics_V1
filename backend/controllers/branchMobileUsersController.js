@@ -188,16 +188,24 @@ const getMobileUsers = asyncHandler(async (req, res) => {
             });
         }
 
-        // 2. Only if the user has NO shipments in existingShipments, allow top-level fallback
-        if (existingShipments.length === 0 && record.deliveryAddress && record.deliveryAddress.trim() !== '' && record.deliveryAddress !== 'N/A') {
-            const rTracking = record.trackingId || (record.parcelRequestId ? record.parcelRequestId.toString() : null) || (record._id ? record._id.toString() : null);
-            existingShipments.push({ 
-                ...record, 
-                _id: record.parcelRequestId || record._id,
-                parcelRequestId: record.parcelRequestId || record._id,
-                trackingId: record.trackingId || rTracking,
-                parentUserId: record._id 
+        // 2. Check if top-level record represents a shipment not yet in existingShipments
+        if (record.deliveryAddress && record.deliveryAddress.trim() !== '' && record.deliveryAddress !== 'N/A') {
+            const topId = record.parcelRequestId ? record.parcelRequestId.toString() : (record._id ? record._id.toString() : null);
+            const topTracking = record.trackingId || topId;
+            const alreadyExists = existingShipments.some(e => {
+                const eTracking = e.trackingId || (e.parcelRequestId ? e.parcelRequestId.toString() : null) || (e._id ? e._id.toString() : null);
+                const eParcelId = e.parcelRequestId ? e.parcelRequestId.toString() : (e._id ? e._id.toString() : null);
+                return (eTracking && topTracking && eTracking === topTracking) || (eParcelId && topId && eParcelId === topId);
             });
+            if (!alreadyExists) {
+                existingShipments.push({ 
+                    ...record, 
+                    _id: record.parcelRequestId || record._id,
+                    parcelRequestId: record.parcelRequestId || record._id,
+                    trackingId: record.trackingId || topTracking,
+                    parentUserId: record._id 
+                });
+            }
         }
     });
 
@@ -240,22 +248,39 @@ const getMobileUsers = asyncHandler(async (req, res) => {
             const existingIndex = existing.findIndex(e => {
                 const eTracking = e.trackingId || (e.parcelRequestId ? e.parcelRequestId.toString() : null) || (e._id ? e._id.toString() : null);
                 const eParcelId = e.parcelRequestId ? e.parcelRequestId.toString() : (e._id ? e._id.toString() : null);
-                return (eTracking && prTracking && eTracking === prTracking) || (eParcelId && prId && eParcelId === prId);
+                return (eTracking && prTracking && eTracking === prTracking) || 
+                       (eParcelId && prId && eParcelId === prId) ||
+                       (pr.trackingId && e.trackingId && pr.trackingId === e.trackingId) ||
+                       (prId && e._id && prId === e._id.toString());
             });
 
             if (existingIndex === -1) {
+                const matchedProfile = userProfiles.get(matchedMobile);
+                const resolvedTracking = pr.trackingId || pr.lrNumber || (matchedProfile?.parcelRequestId?.toString() === prId ? matchedProfile?.trackingId : null) || `TRK${String(pr._id).slice(-8).toUpperCase()}`;
                 existing.push({
                     ...pr,
                     parcelRequestId: pr._id,
+                    trackingId: resolvedTracking,
+                    lrNumber: pr.lrNumber || resolvedTracking,
                     currentStatus: accurateStatus,
                     currentShipmentStatus: accurateStatus,
                     status: accurateStatus,
                     createdAt: pr.createdAt || new Date(),
-                    parentUserId: userProfiles.get(matchedMobile)?._id
+                    parentUserId: matchedProfile?._id
                 });
             } else {
                 const e = existing[existingIndex];
-                if (accurateStatus !== 'Pickup Pending' || !e.currentStatus || e.currentStatus === 'Pending') {
+                // Preserve e's trackingId if pr didn't have one
+                if (!pr.trackingId && e.trackingId) {
+                    pr.trackingId = e.trackingId;
+                }
+                // NEVER reset a valid active non-pending status to Pending or Pickup Pending!
+                const isNonPending = (st) => st && st !== 'Pending' && st !== 'Pickup Pending';
+                if (isNonPending(accurateStatus)) {
+                    e.currentStatus = accurateStatus;
+                    e.currentShipmentStatus = accurateStatus;
+                    e.status = accurateStatus;
+                } else if (!isNonPending(e.currentStatus) && !isNonPending(e.status)) {
                     e.currentStatus = accurateStatus;
                     e.currentShipmentStatus = accurateStatus;
                     e.status = accurateStatus;
@@ -591,6 +616,18 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
         { trackingId: id },
         { lrNumber: id }
     ];
+    if (/^ONL-[0-9A-Fa-f]{6}$/i.test(id)) {
+        const suffix = id.substring(4).toLowerCase();
+        prQuery.push({
+            $expr: {
+                $eq: [
+                    { $substr: [{ $toLower: { $toString: '$_id' } }, 18, 6] },
+                    suffix
+                ]
+            }
+        });
+    }
+
     if (mongoose.isValidObjectId(id)) {
         const objId = new mongoose.Types.ObjectId(id);
         prQuery.push({ _id: objId });
@@ -622,6 +659,31 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
     }
 
     let userDoc = await MobileShipment.findOne({ $or: queryConditions });
+
+    // Fallback: If prDoc not found directly by trackingId, try resolving via userDoc.parcelRequestId
+    if (!prDoc && userDoc) {
+        let prIdToFind = null;
+        if (userDoc.shipments && Array.isArray(userDoc.shipments)) {
+            const matchingSub = userDoc.shipments.find(s =>
+                (s.trackingId && s.trackingId === id) ||
+                (s.lrNumber && s.lrNumber === id) ||
+                (s._id && s._id.toString() === id)
+            );
+            if (matchingSub && matchingSub.parcelRequestId) {
+                prIdToFind = matchingSub.parcelRequestId;
+            }
+        }
+        if (!prIdToFind && userDoc.trackingId === id && userDoc.parcelRequestId) {
+            prIdToFind = userDoc.parcelRequestId;
+        }
+        if (prIdToFind && mongoose.isValidObjectId(prIdToFind)) {
+            prDoc = await ParcelRequest.findById(prIdToFind);
+            if (prDoc && (!prDoc.trackingId || prDoc.trackingId !== id)) {
+                prDoc.trackingId = id;
+                prDoc.lrNumber = id;
+            }
+        }
+    }
 
     if (!userDoc && !prDoc) {
         res.status(404);
@@ -658,6 +720,10 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
 
     // 1. If found in ParcelRequest, update ParcelRequest document
     if (prDoc) {
+        if (!prDoc.trackingId) {
+            prDoc.trackingId = id;
+            prDoc.lrNumber = id;
+        }
         if (currentStatus !== undefined) {
             prDoc.status = currentStatus;
             prDoc.currentStatus = currentStatus;
@@ -701,6 +767,8 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
 
         if (targetIndex !== -1) {
             const target = userDoc.shipments[targetIndex];
+            if (!target.trackingId) target.trackingId = id;
+            if (!target.lrNumber) target.lrNumber = target.trackingId || id;
             if (currentStatus !== undefined) {
                 target.currentStatus = currentStatus;
                 target.currentShipmentStatus = currentStatus;
@@ -752,8 +820,8 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
             if (!userDoc.shipments) userDoc.shipments = [];
             const newSubdoc = {
                 _id: prDoc._id,
-                trackingId: prDoc.trackingId || prDoc.lrNumber || prDoc._id.toString(),
-                lrNumber: prDoc.lrNumber || prDoc.trackingId || prDoc._id.toString(),
+                trackingId: prDoc.trackingId || prDoc.lrNumber || id,
+                lrNumber: prDoc.lrNumber || prDoc.trackingId || id,
                 parcelRequestId: prDoc._id,
                 pickupAddress: prDoc.pickupAddress,
                 deliveryAddress: prDoc.deliveryAddress,
@@ -787,8 +855,33 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
 
             return res.json(newSubdoc);
         } else {
-            // No prDoc and targetIndex -1: update top-level only
-            const oldStatus = userDoc.currentStatus;
+            // No prDoc and targetIndex -1: push new subdoc into userDoc.shipments AND update top-level
+            if (!userDoc.shipments) userDoc.shipments = [];
+            const newSubdoc = {
+                _id: new mongoose.Types.ObjectId(),
+                trackingId: userDoc.trackingId || id,
+                lrNumber: userDoc.lrNumber || userDoc.trackingId || id,
+                parcelRequestId: userDoc.parcelRequestId || null,
+                pickupAddress: pickupAddress !== undefined ? pickupAddress : (userDoc.pickupAddress || userDoc.address),
+                deliveryAddress: deliveryAddress !== undefined ? deliveryAddress : userDoc.deliveryAddress,
+                pickupCity: pickupCity !== undefined ? pickupCity : userDoc.pickupCity,
+                deliveryCity: deliveryCity !== undefined ? deliveryCity : userDoc.deliveryCity,
+                parcelType: parcelType !== undefined ? parcelType : (userDoc.parcelType || 'Package'),
+                packageDescription: parcelType !== undefined ? parcelType : (userDoc.packageDescription || 'Package'),
+                weight: weight !== undefined ? weight : (userDoc.weight || 0),
+                quantity: quantity !== undefined ? quantity : (userDoc.quantity || 1),
+                remarks: remarks !== undefined ? remarks : (userDoc.remarks || ''),
+                expectedDeliveryDate: expectedDeliveryDate !== undefined ? expectedDeliveryDate : userDoc.expectedDeliveryDate,
+                currentBranch: currentBranch !== undefined ? currentBranch : (userDoc.currentBranch || 'Central Hub'),
+                currentLocation: currentLocation !== undefined ? currentLocation : (userDoc.currentLocation || 'N/A'),
+                currentStatus: currentStatus !== undefined ? currentStatus : (userDoc.currentStatus || 'Pickup Pending'),
+                currentShipmentStatus: currentStatus !== undefined ? currentStatus : (userDoc.currentStatus || 'Pickup Pending'),
+                status: currentStatus !== undefined ? currentStatus : (userDoc.currentStatus || 'Pickup Pending'),
+                trackingHistory: historyEntry ? [...(userDoc.trackingHistory || []), historyEntry] : (userDoc.trackingHistory || []),
+                createdAt: userDoc.createdAt || new Date(),
+            };
+            userDoc.shipments.push(newSubdoc);
+
             if (currentStatus !== undefined) userDoc.currentStatus = currentStatus;
             if (currentLocation !== undefined) userDoc.currentLocation = currentLocation;
             if (currentBranch !== undefined) userDoc.currentBranch = currentBranch;
@@ -811,8 +904,9 @@ const updateMobileShipment = asyncHandler(async (req, res) => {
                 userDoc.trackingHistory.push(historyEntry);
             }
 
+            userDoc.markModified('shipments');
             await userDoc.save();
-            return res.json(userDoc);
+            return res.json(newSubdoc);
         }
     }
 
@@ -836,7 +930,7 @@ const getMobileShipmentById = asyncHandler(async (req, res) => {
         const objId = new mongoose.Types.ObjectId(id);
         prQuery.push({ _id: objId });
     }
-    const prDoc = await ParcelRequest.findOne({ $or: prQuery }).lean();
+    let prDoc = await ParcelRequest.findOne({ $or: prQuery }).lean();
 
     // 2. Search for a document in MobileShipment
     const queryConditions = [
@@ -860,6 +954,32 @@ const getMobileShipmentById = asyncHandler(async (req, res) => {
 
     const userDoc = await MobileShipment.findOne({ $or: queryConditions });
 
+    // Fallback: If prDoc not found directly by trackingId, try resolving via userDoc.parcelRequestId
+    if (!prDoc && userDoc) {
+        let prIdToFind = null;
+        if (userDoc.shipments && Array.isArray(userDoc.shipments)) {
+            const matchingSub = userDoc.shipments.find(s =>
+                (s.trackingId && s.trackingId === id) ||
+                (s.lrNumber && s.lrNumber === id) ||
+                (s._id && s._id.toString() === id)
+            );
+            if (matchingSub && matchingSub.parcelRequestId) {
+                prIdToFind = matchingSub.parcelRequestId;
+            }
+        }
+        if (!prIdToFind && userDoc.trackingId === id && userDoc.parcelRequestId) {
+            prIdToFind = userDoc.parcelRequestId;
+        }
+        if (prIdToFind && mongoose.isValidObjectId(prIdToFind)) {
+            prDoc = await ParcelRequest.findById(prIdToFind).lean();
+            if (prDoc && (!prDoc.trackingId || prDoc.trackingId !== id)) {
+                ParcelRequest.updateOne({ _id: prDoc._id }, { trackingId: id, lrNumber: id }).catch(console.error);
+                prDoc.trackingId = id;
+                prDoc.lrNumber = id;
+            }
+        }
+    }
+
     if (prDoc) {
         // Resolve accurate status specifically for prDoc
         let accurateStatus = 'Pickup Pending';
@@ -876,12 +996,36 @@ const getMobileShipmentById = asyncHandler(async (req, res) => {
             }
         }
 
+        // If ParcelRequest was pending but userDoc has updated status, use userDoc's status and auto-sync
+        if (accurateStatus === 'Pickup Pending' && userDoc) {
+            let userStatus = null;
+            if (userDoc.shipments && Array.isArray(userDoc.shipments)) {
+                const matchingSub = userDoc.shipments.find(s =>
+                    (s.trackingId && s.trackingId === id) ||
+                    (s.lrNumber && s.lrNumber === id) ||
+                    (s._id && s._id.toString() === id) ||
+                    (s.parcelRequestId && s.parcelRequestId.toString() === prDoc._id.toString())
+                );
+                if (matchingSub && (matchingSub.currentStatus || matchingSub.status)) {
+                    const st = matchingSub.currentStatus || matchingSub.status;
+                    if (st !== 'Pending') userStatus = st;
+                }
+            }
+            if (!userStatus && userDoc.trackingId === id && userDoc.currentStatus && userDoc.currentStatus !== 'Pending') {
+                userStatus = userDoc.currentStatus;
+            }
+            if (userStatus) {
+                accurateStatus = userStatus;
+                ParcelRequest.updateOne({ _id: prDoc._id }, { status: userStatus, currentStatus: userStatus }).catch(console.error);
+            }
+        }
+
         const shipmentObj = {
             ...prDoc,
             _id: prDoc._id ? prDoc._id.toString() : id,
             parcelRequestId: prDoc._id,
-            trackingId: prDoc.trackingId || prDoc.lrNumber || prDoc._id.toString(),
-            lrNumber: prDoc.lrNumber || prDoc.trackingId || prDoc._id.toString(),
+            trackingId: prDoc.trackingId || prDoc.lrNumber || (userDoc ? userDoc.trackingId : null) || id,
+            lrNumber: prDoc.lrNumber || prDoc.trackingId || (userDoc ? userDoc.lrNumber : null) || id,
             customerName: prDoc.customerName || (userDoc ? userDoc.name || userDoc.customerName : 'N/A'),
             mobileNumber: prDoc.mobileNumber || (userDoc ? userDoc.mobile || userDoc.mobileNumber : 'N/A'),
             email: (userDoc ? userDoc.email : 'N/A') || 'N/A',
@@ -892,7 +1036,7 @@ const getMobileShipmentById = asyncHandler(async (req, res) => {
             status: accurateStatus,
             currentStatus: accurateStatus,
             currentShipmentStatus: accurateStatus,
-            trackingHistory: prDoc.trackingHistory || [],
+            trackingHistory: (prDoc.trackingHistory && prDoc.trackingHistory.length > 0) ? prDoc.trackingHistory : (userDoc && userDoc.trackingHistory ? userDoc.trackingHistory : []),
             createdAt: prDoc.createdAt
         };
 
@@ -918,6 +1062,16 @@ const getMobileShipmentById = asyncHandler(async (req, res) => {
         if (!shipmentObj) {
             shipmentObj = (typeof userDoc.toObject === 'function') ? userDoc.toObject() : { ...userDoc };
         }
+
+        shipmentObj.trackingId = shipmentObj.trackingId || userDoc.trackingId || id;
+        shipmentObj.lrNumber = shipmentObj.lrNumber || userDoc.lrNumber || shipmentObj.trackingId || id;
+        shipmentObj.customerName = shipmentObj.customerName || userDoc.name || userDoc.customerName || 'N/A';
+        shipmentObj.mobileNumber = shipmentObj.mobileNumber || userDoc.mobile || userDoc.mobileNumber || 'N/A';
+        shipmentObj.email = userDoc.email || 'N/A';
+        shipmentObj.userId = userDoc._id;
+        shipmentObj.customer = userDoc._id;
+        shipmentObj.currentBranch = shipmentObj.currentBranch || userDoc.currentBranch || 'Central Hub';
+        shipmentObj.currentLocation = shipmentObj.currentLocation || shipmentObj.pickupAddress || userDoc.currentLocation || 'N/A';
 
         shipmentObj.customerName = shipmentObj.customerName || userDoc.name || userDoc.customerName || 'N/A';
         shipmentObj.mobileNumber = shipmentObj.mobileNumber || userDoc.mobile || userDoc.mobileNumber || 'N/A';

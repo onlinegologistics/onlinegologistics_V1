@@ -215,4 +215,220 @@ const updateProfile = async (req, res) => {
     }
 };
 
-module.exports = { loginUser, registerUser, getUsers, deleteUser, updateUser, getCustomers, sendOTP, updateProfile };
+// @desc    Send OTP via SMS for login
+// @route   POST /api/auth/send-login-otp
+// @access  Public
+const sendLoginOTP = async (req, res) => {
+    try {
+        const { identifier, mobile } = req.body;
+        if (!identifier || String(identifier).trim() === '') {
+            return res.status(400).json({ message: 'Mobile number, email, or username is required' });
+        }
+
+        const trimmed = String(identifier).trim();
+        const digitsOnly = trimmed.replace(/\D/g, '');
+        const cleanMobile = digitsOnly.length > 10 && digitsOnly.startsWith('91') ? digitsOnly.slice(-10) : digitsOnly;
+
+        // Search user by mobile, email, or username
+        const queryConditions = [
+            { email: trimmed },
+            { username: trimmed }
+        ];
+        if (cleanMobile.length === 10) {
+            queryConditions.push({ mobile: cleanMobile });
+            queryConditions.push({ mobile: `91${cleanMobile}` });
+            queryConditions.push({ mobile: `+91${cleanMobile}` });
+        }
+        if (trimmed.length > 0) {
+            queryConditions.push({ mobile: trimmed });
+        }
+
+        let users = await User.find({ $or: queryConditions });
+
+        // Fallback: If not found in User, check MobileUser collection
+        if (!users || users.length === 0) {
+            const MobileUser = require('../models/MobileUser');
+            const muQuery = [];
+            if (cleanMobile.length === 10) {
+                muQuery.push({ mobile: cleanMobile });
+                muQuery.push({ mobileNumber: cleanMobile });
+            }
+            muQuery.push({ mobile: trimmed });
+            muQuery.push({ email: trimmed });
+
+            const mu = await MobileUser.findOne({ $or: muQuery });
+            if (mu) {
+                const targetMob = mu.mobile || mu.mobileNumber || cleanMobile;
+                let existingU = await User.findOne({
+                    $or: [
+                        { mobile: targetMob },
+                        { username: targetMob }
+                    ]
+                });
+                if (!existingU) {
+                    const randomPassword = Math.random().toString(36).slice(-8);
+                    existingU = new User({
+                        name: mu.name || 'Customer',
+                        username: targetMob,
+                        email: mu.email || `${targetMob}@mobile.onlinego.in`,
+                        mobile: targetMob,
+                        role: 'customer',
+                        password: randomPassword
+                    });
+                    await existingU.save();
+                }
+                users = [existingU];
+            }
+        }
+
+        if (!users || users.length === 0) {
+            return res.status(404).json({ message: 'No account found matching this mobile/email/username' });
+        }
+
+        // Prioritize active admin/branch/user roles
+        const sortedUsers = users.sort((a, b) => {
+            const priority = { admin: 0, branch: 1, user: 2, customer: 3 };
+            return (priority[a.role] || 99) - (priority[b.role] || 99);
+        });
+
+        const targetUser = sortedUsers[0];
+
+        // Determine destination mobile number
+        let destMobile = targetUser.mobile ? targetUser.mobile.replace(/\D/g, '') : '';
+        if (destMobile.length > 10 && destMobile.startsWith('91')) {
+            destMobile = destMobile.slice(-10);
+        }
+
+        // If user document didn't have mobile, but mobile was passed in body
+        if ((!destMobile || destMobile.length !== 10) && mobile) {
+            const rawM = String(mobile).replace(/\D/g, '');
+            const cleanM = rawM.length > 10 && rawM.startsWith('91') ? rawM.slice(-10) : rawM;
+            if (cleanM.length === 10) {
+                destMobile = cleanM;
+                targetUser.mobile = cleanM;
+            }
+        }
+
+        // Or if the identifier itself was a 10-digit mobile number
+        if ((!destMobile || destMobile.length !== 10) && cleanMobile.length === 10) {
+            destMobile = cleanMobile;
+            targetUser.mobile = cleanMobile;
+        }
+
+        if (!destMobile || destMobile.length !== 10) {
+            return res.status(400).json({
+                needsMobile: true,
+                message: 'No registered mobile number on this account. Please enter your 10-digit mobile number.'
+            });
+        }
+
+        // Generate 6-digit OTP
+        const otp = Math.floor(100000 + Math.random() * 900000).toString();
+        const otpExpiry = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+        const updateDoc = { otp, otpExpiry };
+        if (destMobile && (!targetUser.mobile || targetUser.mobile !== destMobile)) {
+            updateDoc.mobile = destMobile;
+        }
+        await User.updateOne({ _id: targetUser._id }, { $set: updateDoc });
+
+        // Send SMS via dreamztechnolgy
+        const { sendLoginOtpSms } = require('../services/smsService');
+        await sendLoginOtpSms(destMobile, otp);
+
+        const maskedMobile = destMobile.slice(0, 2) + '******' + destMobile.slice(-2);
+        res.json({
+            success: true,
+            message: `OTP sent successfully to ${maskedMobile}`,
+            mobile: destMobile
+        });
+    } catch (err) {
+        console.error('[SEND LOGIN OTP ERROR]', err);
+        res.status(500).json({ message: err.message || 'Failed to send SMS OTP' });
+    }
+};
+
+// @desc    Verify OTP and log user in
+// @route   POST /api/auth/verify-login-otp
+// @access  Public
+const verifyLoginOTP = async (req, res) => {
+    try {
+        const { identifier, otp, mobile } = req.body;
+        if (!identifier || !otp) {
+            return res.status(400).json({ message: 'Identifier and OTP are required' });
+        }
+
+        const trimmed = String(identifier).trim();
+        const enteredOtp = String(otp).trim();
+        const digitsOnly = trimmed.replace(/\D/g, '');
+        const cleanMobile = digitsOnly.length > 10 && digitsOnly.startsWith('91') ? digitsOnly.slice(-10) : digitsOnly;
+
+        const queryConditions = [
+            { email: trimmed },
+            { username: trimmed }
+        ];
+        if (cleanMobile.length === 10) {
+            queryConditions.push({ mobile: cleanMobile });
+            queryConditions.push({ mobile: `91${cleanMobile}` });
+            queryConditions.push({ mobile: `+91${cleanMobile}` });
+        }
+        if (trimmed.length > 0) {
+            queryConditions.push({ mobile: trimmed });
+        }
+        if (mobile) {
+            const rawM = String(mobile).replace(/\D/g, '');
+            const cleanM = rawM.length > 10 && rawM.startsWith('91') ? rawM.slice(-10) : rawM;
+            if (cleanM.length === 10) queryConditions.push({ mobile: cleanM });
+        }
+
+        const users = await User.find({ $or: queryConditions });
+
+        if (!users || users.length === 0) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        const sortedUsers = users.sort((a, b) => {
+            const priority = { admin: 0, branch: 1, user: 2, customer: 3 };
+            return (priority[a.role] || 99) - (priority[b.role] || 99);
+        });
+
+        // Find user with matching OTP
+        let matchedUser = sortedUsers.find(u => u.otp && u.otp === enteredOtp);
+        if (!matchedUser) {
+            return res.status(400).json({ message: 'Invalid OTP. Please check and try again.' });
+        }
+
+        if (!matchedUser.otpExpiry || matchedUser.otpExpiry < new Date()) {
+            return res.status(400).json({ message: 'OTP has expired. Please request a new one.' });
+        }
+
+        // Clear OTP after successful verification
+        await User.updateOne({ _id: matchedUser._id }, { $unset: { otp: 1, otpExpiry: 1 } });
+
+        res.json({
+            _id: matchedUser._id,
+            name: matchedUser.name,
+            username: matchedUser.username,
+            email: matchedUser.email,
+            role: matchedUser.role,
+            mobile: matchedUser.mobile,
+            token: generateToken(matchedUser._id),
+        });
+    } catch (err) {
+        console.error('[VERIFY LOGIN OTP ERROR]', err);
+        res.status(500).json({ message: err.message || 'Server error during OTP verification' });
+    }
+};
+
+module.exports = {
+    loginUser,
+    registerUser,
+    getUsers,
+    deleteUser,
+    updateUser,
+    getCustomers,
+    sendOTP,
+    updateProfile,
+    sendLoginOTP,
+    verifyLoginOTP
+};
