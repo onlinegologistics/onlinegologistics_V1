@@ -29,9 +29,28 @@ const TABS = [
     { id: 'Customer', label: 'Customer', icon: CalendarClock, color: 'purple' },
 ];
 
+const FUTURE_DATE_ERROR = 'Future booking date is not allowed';
+
+const getTodayDate = () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+const isFutureDate = (dateStr) => Boolean(dateStr && dateStr > getTodayDate());
+
+const getPreviousDate = (dateStr) => {
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+    const [year, month, day] = dateStr.split('-').map(Number);
+    const prev = new Date(Date.UTC(year, month - 1, day - 1));
+    return Number.isNaN(prev.getTime()) ? dateStr : prev.toISOString().split('T')[0];
+};
+
 const emptyClient = {
     clientName: '', mobile: '', address: '', company: '',
-    fromCity: '', date: new Date().toISOString().split('T')[0],
+    fromCity: '', date: getTodayDate(),
 };
 
 const emptyDest = {
@@ -167,7 +186,16 @@ const AddRecord = () => {
     }, [totalPages, currentPage]);
 
     const handleClientChange = (e) => {
-        setClientForm({ ...clientForm, [e.target.name]: e.target.value });
+        const { name, value } = e.target;
+        if (name === 'date') {
+            if (isFutureDate(value)) {
+                toast.error(FUTURE_DATE_ERROR);
+                return;
+            }
+            setClientForm((prev) => ({ ...prev, date: getPreviousDate(value) }));
+            return;
+        }
+        setClientForm((prev) => ({ ...prev, [name]: value }));
     };
 
     const handleDestChange = (index, e) => {
@@ -199,6 +227,10 @@ const AddRecord = () => {
         if (!clientForm.clientName || !clientForm.mobile) {
             return toast.error('Client Name and Mobile are required');
         }
+
+        if (isFutureDate(clientForm.date)) {
+            return toast.error(FUTURE_DATE_ERROR);
+        }
         
         for (let i = 0; i < destinations.length; i++) {
             if (!destinations[i].toCity) {
@@ -222,7 +254,7 @@ const AddRecord = () => {
                 toast.success('Record added successfully! 📦');
             }
 
-            setClientForm({ ...emptyClient, fromCity: 'Pune' });
+            setClientForm({ ...emptyClient, fromCity: 'Pune', date: getTodayDate() });
             setDestinations([{ ...emptyDest }]);
             setShowForm(false);
             fetchRecords();
@@ -434,6 +466,7 @@ const AddRecord = () => {
                                     type="date"
                                     name="date"
                                     value={clientForm.date}
+                                    max={getTodayDate()}
                                     onChange={handleClientChange}
                                     className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                                 />

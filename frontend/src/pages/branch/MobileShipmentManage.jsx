@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import { useAuth } from '../../context/AuthContext';
 import toast, { Toaster } from 'react-hot-toast';
+import { useReactToPrint } from 'react-to-print';
+import ParcelStickerReceipt from '../../components/branch/ParcelStickerReceipt';
 import {
     ArrowLeft,
     Printer,
@@ -14,7 +16,8 @@ import {
     Phone,
     RefreshCw,
     X,
-    AlertTriangle
+    AlertTriangle,
+    Eye
 } from 'lucide-react';
 
 const MobileShipmentManage = () => {
@@ -48,6 +51,28 @@ const MobileShipmentManage = () => {
     const [newLocation, setNewLocation] = useState('');
     const [managingBranch, setManagingBranch] = useState('');
     const [checkpointRemark, setCheckpointRemark] = useState('');
+
+    // Parcel Sticker Print State & Ref
+    const [isStickerPreviewOpen, setIsStickerPreviewOpen] = useState(false);
+    const stickerPrintRef = useRef(null);
+
+    const handlePrintSticker = useReactToPrint({
+        contentRef: stickerPrintRef,
+        documentTitle: `Parcel_Sticker_${shipment?.lrNumber || shipment?.trackingId || 'Shipment'}`,
+        pageStyle: `
+            @page {
+                size: auto;
+                margin: 4mm;
+            }
+            @media print {
+                body {
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                    background: #ffffff !important;
+                }
+            }
+        `
+    });
 
     const fetchShipment = async () => {
         setLoading(true);
@@ -290,26 +315,43 @@ const MobileShipmentManage = () => {
             <Toaster position="top-right" />
 
             {/* Back & Print Row */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
                 <button
                     onClick={handleBack}
                     type="button"
-                    className="flex items-center gap-2 text-purple-600 hover:text-purple-700 font-bold transition duration-150 print:hidden text-sm cursor-pointer"
+                    className="flex items-center gap-2 text-purple-600 hover:text-purple-700 font-bold transition duration-150 text-sm cursor-pointer"
                 >
                     <ArrowLeft size={16} />
                     <span>{backLabel}</span>
                 </button>
-                <button
-                    onClick={() => window.print()}
-                    className="bg-white hover:bg-slate-50 text-slate-700 font-semibold px-4 py-2 rounded-xl border shadow-sm transition duration-200 flex items-center gap-2 text-xs self-end print:hidden"
-                >
-                    <Printer size={14} />
-                    <span>Print Receipt</span>
-                </button>
+                <div className="flex items-center gap-2 self-end sm:self-auto">
+                    <button
+                        onClick={() => setIsStickerPreviewOpen(true)}
+                        className="bg-white hover:bg-slate-50 text-slate-700 font-bold px-3.5 py-2 rounded-xl border border-slate-200 shadow-sm transition duration-200 flex items-center gap-1.5 text-xs"
+                        title="Preview parcel sticker before printing"
+                    >
+                        <Eye size={14} className="text-purple-600" />
+                        <span>Preview Sticker</span>
+                    </button>
+                    <button
+                        onClick={() => {
+                            if (stickerPrintRef.current) {
+                                handlePrintSticker();
+                            } else {
+                                window.print();
+                            }
+                        }}
+                        className="bg-purple-600 hover:bg-purple-700 text-white font-extrabold px-4 py-2 rounded-xl shadow-md transition duration-200 flex items-center gap-2 text-xs"
+                        title="Print parcel sticker to stick on parcel"
+                    >
+                        <Printer size={14} />
+                        <span>Print Receipt</span>
+                    </button>
+                </div>
             </div>
 
             {/* Title Block */}
-            <div className="bg-white rounded-2xl border shadow-sm p-6 space-y-4">
+            <div className="bg-white rounded-2xl border shadow-sm p-6 space-y-4 print:hidden">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-3">
@@ -444,7 +486,7 @@ const MobileShipmentManage = () => {
             </div>
 
             {/* Operator Actions & History list */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 print:hidden">
                 
                 {/* Branch Shipment Operator */}
                 <div className="lg:col-span-2 space-y-6 print:hidden">
@@ -601,6 +643,71 @@ const MobileShipmentManage = () => {
                             >
                                 Save Update
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Printable Parcel Sticker - Rendered for react-to-print & native window.print() */}
+            <div className="hidden print:block print:w-full print:m-0 print:p-0">
+                <div ref={stickerPrintRef}>
+                    <ParcelStickerReceipt shipment={shipment} />
+                </div>
+            </div>
+
+            {/* Sticker Preview Modal */}
+            {isStickerPreviewOpen && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm print:hidden">
+                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200 flex flex-col max-h-[92vh]">
+                        <div className="bg-slate-900 px-6 py-4 flex justify-between items-center text-white shrink-0">
+                            <div className="flex items-center gap-2.5">
+                                <span className="p-2 bg-purple-500/20 text-purple-300 rounded-xl text-base">🏷️</span>
+                                <div>
+                                    <h3 className="font-black text-sm tracking-wide uppercase">
+                                        Parcel Sticker Receipt
+                                    </h3>
+                                    <p className="text-[11px] text-slate-300 font-medium">
+                                        Stick this label directly onto the parcel package / carton
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                onClick={() => setIsStickerPreviewOpen(false)}
+                                className="text-slate-400 hover:text-white transition duration-200"
+                            >
+                                <X size={20} />
+                            </button>
+                        </div>
+
+                        {/* Preview Box */}
+                        <div className="p-4 sm:p-6 overflow-y-auto bg-slate-100 flex justify-center">
+                            <div className="shadow-lg rounded-lg overflow-hidden bg-white">
+                                <ParcelStickerReceipt shipment={shipment} />
+                            </div>
+                        </div>
+
+                        {/* Modal Footer Controls */}
+                        <div className="bg-white px-6 py-4 border-t border-slate-100 flex justify-between items-center shrink-0">
+                            <p className="text-[11px] text-slate-500 font-semibold">
+                                Fits on 1 sheet / parcel label sticker
+                            </p>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    onClick={() => setIsStickerPreviewOpen(false)}
+                                    className="bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2.5 rounded-xl text-xs transition duration-200 border border-slate-200"
+                                >
+                                    Close
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        handlePrintSticker();
+                                    }}
+                                    className="bg-purple-600 hover:bg-purple-700 text-white font-extrabold px-5 py-2.5 rounded-xl text-xs transition duration-200 shadow-md flex items-center gap-2"
+                                >
+                                    <Printer size={14} />
+                                    <span>Print Sticker Now</span>
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

@@ -3,6 +3,8 @@ import axios from "axios";
 import { useAuth } from "../../context/AuthContext";
 import { useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import toast, { Toaster } from "react-hot-toast";
+import { useReactToPrint } from "react-to-print";
+import ParcelStickerReceipt from "../../components/branch/ParcelStickerReceipt";
 import {
   Users,
   Smartphone,
@@ -54,6 +56,28 @@ const MobileUsers = ({ shipmentOnly = false }) => {
   const [enquiries, setEnquiries] = useState([]);
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // Parcel Sticker Print State & Ref
+  const [selectedShipmentForSticker, setSelectedShipmentForSticker] = useState(null);
+  const stickerPrintRef = useRef(null);
+
+  const handlePrintSticker = useReactToPrint({
+    contentRef: stickerPrintRef,
+    documentTitle: `Parcel_Sticker_${selectedShipmentForSticker?.lrNumber || selectedShipmentForSticker?.trackingId || 'Shipment'}`,
+    pageStyle: `
+      @page {
+        size: auto;
+        margin: 4mm;
+      }
+      @media print {
+        body {
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+          background: #ffffff !important;
+        }
+      }
+    `
+  });
 
   // Active tab: 'users' | 'shipments' | 'enquiries' | 'complaints'
   const [activeTab, setActiveTab] = useState(() => {
@@ -395,9 +419,10 @@ const MobileUsers = ({ shipmentOnly = false }) => {
       .filter(Boolean)
       .filter(
         (s) =>
-          s.deliveryAddress &&
-          s.deliveryAddress.trim() !== "" &&
-          s.deliveryAddress !== "N/A",
+          (s.deliveryAddress && s.deliveryAddress.trim() !== "" && s.deliveryAddress !== "N/A") ||
+          (s.pickupAddress && s.pickupAddress.trim() !== "" && s.pickupAddress !== "N/A") ||
+          s.trackingId ||
+          s.lrNumber,
       );
   }, [users]);
 
@@ -468,9 +493,10 @@ const MobileUsers = ({ shipmentOnly = false }) => {
           .filter(Boolean)
           .filter(
             (s) =>
-              s.deliveryAddress &&
-              s.deliveryAddress.trim() !== "" &&
-              s.deliveryAddress !== "N/A",
+              (s.deliveryAddress && s.deliveryAddress.trim() !== "" && s.deliveryAddress !== "N/A") ||
+              (s.pickupAddress && s.pickupAddress.trim() !== "" && s.pickupAddress !== "N/A") ||
+              s.trackingId ||
+              s.lrNumber,
           );
 
         const matchingShipments = validShipments.filter((s) => {
@@ -1738,6 +1764,17 @@ const MobileUsers = ({ shipmentOnly = false }) => {
                                     Manage
                                   </button>
                                   <button
+                                    onClick={() => setSelectedShipmentForSticker({
+                                      ...s,
+                                      customerName: s.customerName || group.user?.name,
+                                      mobileNumber: s.mobileNumber || group.user?.mobile,
+                                    })}
+                                    className="bg-purple-50 hover:bg-purple-100 text-purple-700 p-1.5 rounded-lg transition duration-200 border border-purple-200"
+                                    title="Print Parcel Sticker"
+                                  >
+                                    <Printer size={12} />
+                                  </button>
+                                  <button
                                     onClick={() => openEditModal(s, "shipment")}
                                     className="bg-blue-50 hover:bg-blue-100 text-blue-500 p-1.5 rounded-lg transition duration-200 border border-blue-100"
                                     title="Edit Shipment"
@@ -2261,6 +2298,74 @@ const MobileUsers = ({ shipmentOnly = false }) => {
           </div>
         </div>
       )}
+
+      {/* Hidden Ref for Printing Parcel Sticker */}
+      <div className="hidden">
+        <div ref={stickerPrintRef}>
+          {selectedShipmentForSticker && (
+            <ParcelStickerReceipt shipment={selectedShipmentForSticker} />
+          )}
+        </div>
+      </div>
+
+      {/* Parcel Sticker Preview & Print Modal */}
+      {selectedShipmentForSticker && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm print:hidden">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-200 flex flex-col max-h-[92vh]">
+            <div className="bg-slate-900 px-6 py-4 flex justify-between items-center text-white shrink-0">
+              <div className="flex items-center gap-2.5">
+                <span className="p-2 bg-purple-500/20 text-purple-300 rounded-xl text-base">🏷️</span>
+                <div>
+                  <h3 className="font-black text-sm tracking-wide uppercase">
+                    Parcel Sticker Receipt
+                  </h3>
+                  <p className="text-[11px] text-slate-300 font-medium">
+                    Stick this label directly onto the parcel package / carton
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setSelectedShipmentForSticker(null)}
+                className="text-slate-400 hover:text-white transition duration-200"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Preview Box */}
+            <div className="p-4 sm:p-6 overflow-y-auto bg-slate-100 flex justify-center">
+              <div className="shadow-lg rounded-lg overflow-hidden bg-white">
+                <ParcelStickerReceipt shipment={selectedShipmentForSticker} />
+              </div>
+            </div>
+
+            {/* Modal Footer Controls */}
+            <div className="bg-white px-6 py-4 border-t border-slate-100 flex justify-between items-center shrink-0">
+              <p className="text-[11px] text-slate-500 font-semibold">
+                Fits on 1 sheet / parcel label sticker
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setSelectedShipmentForSticker(null)}
+                  className="bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2.5 rounded-xl text-xs transition duration-200 border border-slate-200"
+                >
+                  Close
+                </button>
+                <button
+                  onClick={() => {
+                    handlePrintSticker();
+                  }}
+                  className="bg-purple-600 hover:bg-purple-700 text-white font-extrabold px-5 py-2.5 rounded-xl text-xs transition duration-200 shadow-md flex items-center gap-2"
+                >
+                  <Printer size={14} />
+                  <span>Print Sticker Now</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 };
