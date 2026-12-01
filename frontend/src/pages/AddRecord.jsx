@@ -48,9 +48,11 @@ const getPreviousDate = (dateStr) => {
     return Number.isNaN(prev.getTime()) ? dateStr : prev.toISOString().split('T')[0];
 };
 
+const getYesterdayDate = () => getPreviousDate(getTodayDate());
+
 const emptyClient = {
     clientName: '', mobile: '', address: '', company: '',
-    fromCity: '', date: getTodayDate(),
+    fromCity: '', date: getYesterdayDate(),
 };
 
 const emptyDest = {
@@ -254,7 +256,7 @@ const AddRecord = () => {
                 toast.success('Record added successfully! 📦');
             }
 
-            setClientForm({ ...emptyClient, fromCity: 'Pune', date: getTodayDate() });
+            setClientForm({ ...emptyClient, fromCity: 'Pune', date: getYesterdayDate() });
             setDestinations([{ ...emptyDest }]);
             setShowForm(false);
             fetchRecords();
